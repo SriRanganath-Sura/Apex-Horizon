@@ -1,0 +1,10 @@
+{
+  "name": "Apex Horizon",
+  "short_name": "Apex Horizon",
+  "description": "High-performance 3D browser car racing game with custom tuning, dynamic weather, adaptive AI, and offline support.",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "landscape",
+  "background_color": "#090d14",
+  "theme_color": "#f59e0b"
+}

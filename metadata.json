@@ -1,0 +1,6 @@
+{
+  "name": "Apex Horizon",
+  "description": "High-performance 3D sim-cade browser racing game with custom tuning garage, dynamic weather, adaptive AI, real-time leaderboards, and offline PWA support.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
