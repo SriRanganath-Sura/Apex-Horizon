@@ -310,6 +310,7 @@ export interface RoomPlayer {
   isHost: boolean;
   ready: boolean;
   gridSlot: number;
+  pingMs?: number;
   finished: boolean;
   finishTimeMs: number;
   totalProgress: number;
@@ -331,6 +332,8 @@ export interface RemoteTelemetry {
   x: number;
   y: number;
   z: number;
+  vx: number;
+  vz: number;
   heading: number;
   speed: number;
   steerAngle: number;
@@ -346,3 +349,26 @@ export interface RemoteTelemetry {
   finishTimeMs: number;
 }
 
+/**
+ * Compact network tuple emitted at fixed 20 Hz tick to minimize WebSocket bandwidth with 8 cars:
+ * [id, x, y, z, vx, vz, heading, speed, steerAngle, wheelSpin, pitch, roll, flags, lap, totalProgress, finishTimeMs]
+ * flags bitmask: 1=braking, 2=nitro, 4=drifting, 8=finished
+ */
+export type CompactTelemetry = [
+  id: string,
+  x: number,
+  y: number,
+  z: number,
+  vx: number,
+  vz: number,
+  heading: number,
+  speed: number,
+  steerAngle: number,
+  wheelSpin: number,
+  pitch: number,
+  roll: number,
+  flags: number,
+  lap: number,
+  totalProgress: number,
+  finishTimeMs: number,
+];

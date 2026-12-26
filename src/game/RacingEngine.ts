@@ -20,6 +20,10 @@ import {
   resolveCarCollision,
   stepVehiclePhysics,
 } from './physics';
+import {
+  DISTINCT_RACER_COLORS,
+  MAX_ROOM_PLAYERS,
+} from './roomUtils';
 import { loadGhostFrames, saveGhostFrames } from './storage';
 import { createContactShadowTexture, createSkyDomeMaterial } from './textures';
 import { buildTrackEnvironment, type BuiltTrackScene } from './trackBuilder';
@@ -105,7 +109,7 @@ export class RacingEngine {
   private localPlayerId = 'player';
   private multiplayerRoom: RoomState | null = null;
   private remotePlayerIds = new Set<string>();
-  private remoteTargets: Map<string, RemoteTelemetry> = new Map();
+  private remoteTargets: Map<string, { data: RemoteTelemetry; receivedAtMs: number }> = new Map();
   private telemetryEmitTimer = 0;
 
   // Ghost replay state
@@ -411,7 +415,7 @@ export class RacingEngine {
 
   public applyRemoteTelemetry(data: RemoteTelemetry): void {
     if (!this.multiplayerRoom || data.id === this.localPlayerId) return;
-    this.remoteTargets.set(data.id, data);
+    this.remoteTargets.set(data.id, { data, receivedAtMs: performance.now() });
   }
 
   public removeRemotePlayer(id: string): void {
@@ -583,7 +587,7 @@ export class RacingEngine {
       });
 
       const botsNeeded = this.multiplayerRoom.includeBots
-        ? Math.max(0, 4 - this.multiplayerRoom.players.length)
+        ? Math.max(0, MAX_ROOM_PLAYERS - this.multiplayerRoom.players.length)
         : 0;
       AI_OPPONENT_CONFIGS.slice(0, botsNeeded).forEach((aiCfg) => {
         const rig = buildSupercar(
@@ -610,7 +614,7 @@ export class RacingEngine {
         });
       });
     } else {
-      AI_OPPONENT_CONFIGS.forEach((aiCfg) => {
+      AI_OPPONENT_CONFIGS.slice(0, 3).forEach((aiCfg) => {
         const rig = buildSupercar(
           {
             paintColor: aiCfg.paintColor,
@@ -665,11 +669,11 @@ export class RacingEngine {
         (p) => p.id !== this.localPlayerId
       );
       const botsNeeded = this.multiplayerRoom.includeBots
-        ? Math.max(0, 4 - this.multiplayerRoom.players.length)
+        ? Math.max(0, MAX_ROOM_PLAYERS - this.multiplayerRoom.players.length)
         : 0;
       const usedSlots = new Set<number>([localSlot, ...remotePlayers.map((p) => p.gridSlot)]);
       const botSlots: number[] = [];
-      for (let s = 0; s < 4 && botSlots.length < botsNeeded; s++) {
+      for (let s = 0; s < MAX_ROOM_PLAYERS && botSlots.length < botsNeeded; s++) {
         if (!usedSlots.has(s)) botSlots.push(s);
       }
 
@@ -717,7 +721,7 @@ export class RacingEngine {
           0,
           playerPhys.nitroMax
         ),
-        ...AI_OPPONENT_CONFIGS.map((ai, i) =>
+        ...AI_OPPONENT_CONFIGS.slice(0, 3).map((ai, i) =>
           createVehicleState(ai.id, ai.name, ai.paintColor, false, this.compiledTrack, i + 1, 110)
         ),
       ];
@@ -939,17 +943,35 @@ export class RacingEngine {
         this.currentWeatherId
       );
 
+      const nowPerf = performance.now();
       for (const car of this.vehicles) {
         if (this.remotePlayerIds.has(car.id)) {
-          const target = this.remoteTargets.get(car.id);
-          if (target) {
-            car.x = damp(car.x, target.x, 14, dt);
-            car.y = damp(car.y, target.y, 14, dt);
-            car.z = damp(car.z, target.z, 14, dt);
-            car.heading = dampAngle(car.heading, target.heading, 14, dt);
+          const entry = this.remoteTargets.get(car.id);
+          if (entry) {
+            const target = entry.data;
+            // Velocity-based dead-reckoning extrapolation (capped at 160ms to prevent overshoot on packet drop)
+            const ageSec = clamp((nowPerf - entry.receivedAtMs) / 1000, 0, 0.16);
+            const extX = target.x + target.vx * ageSec;
+            const extZ = target.z + target.vz * ageSec;
+            const dx = extX - car.x;
+            const dz = extZ - car.z;
+            if (dx * dx + dz * dz > 18 * 18) {
+              // Large divergence (e.g., reset): snap cleanly instead of smearing across map
+              car.x = extX;
+              car.y = target.y;
+              car.z = extZ;
+              car.heading = target.heading;
+            } else {
+              car.x = damp(car.x, extX, 16, dt);
+              car.y = damp(car.y, target.y, 14, dt);
+              car.z = damp(car.z, extZ, 16, dt);
+              car.heading = dampAngle(car.heading, target.heading, 15, dt);
+            }
+            car.vx = target.vx;
+            car.vz = target.vz;
             car.speed = damp(car.speed, target.speed, 12, dt);
             car.steerAngle = damp(car.steerAngle, target.steerAngle, 14, dt);
-            car.wheelSpin = target.wheelSpin;
+            car.wheelSpin = target.wheelSpin + (target.speed / 0.36) * ageSec;
             car.pitch = damp(car.pitch, target.pitch, 12, dt);
             car.roll = damp(car.roll, target.roll, 12, dt);
             car.isBraking = target.isBraking;
@@ -1021,13 +1043,19 @@ export class RacingEngine {
         }
       }
 
-      // Car-to-car elastic collisions
-      for (let i = 0; i < this.vehicles.length; i++) {
-        for (let j = i + 1; j < this.vehicles.length; j++) {
-          const hit = resolveCarCollision(this.vehicles[i], this.vehicles[j]);
-          if (hit > 0.12 && (this.vehicles[i].isPlayer || this.vehicles[j].isPlayer)) {
-            this.cameraShake = Math.min(1, this.cameraShake + hit * 0.55);
-            this.audio.playCollision(hit);
+      // Two-pass car-to-car collision relaxation so 8-car pileups separate smoothly
+      for (let pass = 0; pass < 2; pass++) {
+        for (let i = 0; i < this.vehicles.length; i++) {
+          const a = this.vehicles[i];
+          const aRemote = this.remotePlayerIds.has(a.id);
+          for (let j = i + 1; j < this.vehicles.length; j++) {
+            const b = this.vehicles[j];
+            const bRemote = this.remotePlayerIds.has(b.id);
+            const hit = resolveCarCollision(a, b, aRemote, bRemote);
+            if (pass === 0 && hit > 0.12 && (a.isPlayer || b.isPlayer)) {
+              this.cameraShake = Math.min(1, this.cameraShake + hit * 0.55);
+              this.audio.playCollision(hit);
+            }
           }
         }
       }
@@ -1047,16 +1075,19 @@ export class RacingEngine {
         }
       }
 
-      // Emit local telemetry @ ~20Hz in multiplayer rooms
+      // Emit local telemetry @ fixed 20Hz in multiplayer rooms
       if (this.multiplayerRoom && this.callbacks.onLocalTelemetry) {
         this.telemetryEmitTimer += dt;
         if (this.telemetryEmitTimer >= 0.05) {
-          this.telemetryEmitTimer = 0;
+          this.telemetryEmitTimer -= 0.05;
+          if (this.telemetryEmitTimer > 0.05) this.telemetryEmitTimer = 0;
           this.callbacks.onLocalTelemetry({
             id: this.localPlayerId,
             x: Number(player.x.toFixed(2)),
             y: Number(player.y.toFixed(2)),
             z: Number(player.z.toFixed(2)),
+            vx: Number(player.vx.toFixed(2)),
+            vz: Number(player.vz.toFixed(2)),
             heading: Number(player.heading.toFixed(3)),
             speed: Number(player.speed.toFixed(2)),
             steerAngle: Number(player.steerAngle.toFixed(3)),
@@ -1407,6 +1438,8 @@ export class RacingEngine {
         x: Number(player.x.toFixed(2)),
         y: Number(player.y.toFixed(2)),
         z: Number(player.z.toFixed(2)),
+        vx: Number(player.vx.toFixed(2)),
+        vz: Number(player.vz.toFixed(2)),
         heading: Number(player.heading.toFixed(3)),
         speed: Number(player.speed.toFixed(2)),
         steerAngle: Number(player.steerAngle.toFixed(3)),
@@ -1460,12 +1493,14 @@ export class RacingEngine {
       wrongWay: player.wrongWay,
       checkpointFlash: this.checkpointFlash,
       cameraMode: this.cameraMode,
-      minimapRacers: this.vehicles.map((v) => ({
+      minimapRacers: this.vehicles.map((v, idx) => ({
         id: v.id,
         isPlayer: v.isPlayer,
         x: v.x,
         z: v.z,
-        color: v.color,
+        color: v.isPlayer
+          ? DISTINCT_RACER_COLORS[0]
+          : DISTINCT_RACER_COLORS[(idx % (DISTINCT_RACER_COLORS.length - 1)) + 1],
       })),
       activeBanner: this.activeBanner,
       syncPendingCount: this.syncPendingCount,

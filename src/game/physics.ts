@@ -24,16 +24,16 @@ export function createVehicleState(
   gridSlot: number,
   nitroMax: number
 ): VehicleState {
-  // Staggered 2x2 starting grid behind start/finish line
+  // Staggered 2x4 starting grid (8 cars) behind start/finish line with zero overlap
   const row = Math.floor(gridSlot / 2);
   const side = gridSlot % 2 === 0 ? -1 : 1;
-  const startOffset = 8 + row * 9.5;
+  const colStagger = gridSlot % 2 === 1 ? 3.8 : 0;
+  const startOffset = 8 + row * 9.5 + colStagger;
   const sampleCount = track.samples.length;
-  const idx =
-    (sampleCount - Math.round((startOffset / track.totalLength) * sampleCount)) %
-    sampleCount;
+  const rawIdx = sampleCount - Math.round((startOffset / track.totalLength) * sampleCount);
+  const idx = ((rawIdx % sampleCount) + sampleCount) % sampleCount;
   const sample = track.samples[idx];
-  const lat = side * 3.6;
+  const lat = side * 3.8;
   const x = sample.pos.x + sample.right.x * lat;
   const y = sample.pos.y;
   const z = sample.pos.z + sample.right.z * lat;
@@ -436,7 +436,9 @@ export function stepVehiclePhysics(
  */
 export function resolveCarCollision(
   a: VehicleState,
-  b: VehicleState
+  b: VehicleState,
+  aRemote = false,
+  bRemote = false
 ): number {
   const dx = b.x - a.x;
   const dz = b.z - a.z;
@@ -447,24 +449,32 @@ export function resolveCarCollision(
   const dist = Math.sqrt(distSq);
   const nx = dx / dist;
   const nz = dz / dist;
-  const overlap = (minDist - dist) * 0.52;
+  const totalOverlap = (minDist - dist) * 1.04;
 
-  a.x -= nx * overlap;
-  a.z -= nz * overlap;
-  b.x += nx * overlap;
-  b.z += nz * overlap;
+  // Give remote network-synced cars stiffer positional share so multi-car pileups push cleanly without rubber-banding
+  const shareA = aRemote === bRemote ? 0.5 : aRemote ? 0.2 : 0.8;
+  const shareB = 1 - shareA;
+
+  a.x -= nx * totalOverlap * shareA;
+  a.z -= nz * totalOverlap * shareA;
+  b.x += nx * totalOverlap * shareB;
+  b.z += nz * totalOverlap * shareB;
 
   const rvx = b.vx - a.vx;
   const rvz = b.vz - a.vz;
   const relNormal = rvx * nx + rvz * nz;
   if (relNormal > 0) return 0;
 
-  const restitution = 0.45;
-  const impulse = -(1 + restitution) * relNormal * 0.5;
-  a.vx -= nx * impulse;
-  a.vz -= nz * impulse;
-  b.vx += nx * impulse;
-  b.vz += nz * impulse;
+  const restitution = 0.4;
+  const impulse = -(1 + restitution) * relNormal;
+  if (!aRemote) {
+    a.vx -= nx * impulse * shareA;
+    a.vz -= nz * impulse * shareA;
+  }
+  if (!bRemote) {
+    b.vx += nx * impulse * shareB;
+    b.vz += nz * impulse * shareB;
+  }
 
   const strength = clamp(Math.abs(relNormal) / 18, 0, 1);
   if (strength > 0.12) {

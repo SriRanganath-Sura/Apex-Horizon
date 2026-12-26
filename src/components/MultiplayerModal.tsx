@@ -114,6 +114,7 @@ export function MultiplayerModal({
   });
 
   const activeTrack = TRACK_LIST.find((t) => t.id === (room?.trackId ?? createTrack)) ?? TRACK_LIST[0];
+  const readyCount = room ? room.players.filter((p) => p.ready || p.isHost).length : 0;
 
   return (
     <div
@@ -122,7 +123,7 @@ export function MultiplayerModal({
       aria-modal="true"
       aria-label="Online Multiplayer"
     >
-      <div className="w-full max-w-2xl rounded-lg border border-white/15 bg-[#0c1320] p-6 shadow-2xl">
+      <div className="max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-lg border border-white/15 bg-[#0c1320] p-6 shadow-2xl">
         {/* Header */}
         <div className="flex items-start justify-between gap-4 border-b border-white/10 pb-4">
           <div>
@@ -180,7 +181,7 @@ export function MultiplayerModal({
                     Create Private Room
                   </h3>
                   <p className="mt-0.5 text-xs text-slate-400">
-                    Share a 6-character code or invite link with up to 3 friends.
+                    Share a 6-character code or invite link with up to 7 friends.
                   </p>
                 </div>
 
@@ -499,12 +500,12 @@ export function MultiplayerModal({
               </div>
             </div>
 
-            {/* 4-slot Driver Roster */}
+            {/* 8-slot Starting Grid (2 columns x 4 rows) */}
             <div>
               <div className="mb-2 flex items-center justify-between text-xs text-slate-400">
-                <span className="font-semibold tracking-wider">Starting Grid</span>
+                <span className="font-semibold tracking-wider">Starting Grid (8 Slots)</span>
                 <span className="tabular-nums">
-                  {room.players.length}/{MAX_ROOM_PLAYERS} drivers connected
+                  {readyCount}/{room.players.length} ready · {room.players.length}/{MAX_ROOM_PLAYERS} drivers
                 </span>
               </div>
               <div className="grid gap-2 sm:grid-cols-2">
@@ -513,9 +514,9 @@ export function MultiplayerModal({
                     return (
                       <div
                         key={`open-${idx}`}
-                        className="flex items-center justify-between rounded-md border border-dashed border-white/12 bg-[#080d16]/60 px-3.5 py-2.5 text-xs text-slate-500"
+                        className="flex items-center justify-between rounded-md border border-dashed border-white/12 bg-[#080d16]/60 px-3 py-2 text-xs text-slate-500"
                       >
-                        <span className="font-display font-bold text-slate-600">
+                        <span className="font-display font-bold text-slate-600 tabular-nums">
                           P{idx + 1}
                         </span>
                         <span>{room.includeBots ? 'AI Challenger' : 'Open Slot'}</span>
@@ -523,17 +524,26 @@ export function MultiplayerModal({
                     );
                   }
                   const isSelf = p.id === localSocketId;
+                  const ping = p.pingMs ?? 0;
+                  const pingColor =
+                    ping === 0
+                      ? 'text-slate-500'
+                      : ping < 80
+                      ? 'text-emerald-400'
+                      : ping < 150
+                      ? 'text-amber-300'
+                      : 'text-red-400';
                   return (
                     <div
                       key={p.id}
-                      className={`flex items-center justify-between gap-3 rounded-md border px-3.5 py-2.5 ${
+                      className={`flex items-center justify-between gap-2 rounded-md border px-3 py-2 ${
                         isSelf
                           ? 'border-amber-400/50 bg-amber-500/10'
                           : 'border-white/12 bg-[#080d16]'
                       }`}
                     >
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <span className="font-display text-xs font-bold text-slate-400">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="font-display text-xs font-bold text-slate-400 tabular-nums">
                           P{idx + 1}
                         </span>
                         <span
@@ -542,20 +552,23 @@ export function MultiplayerModal({
                           aria-hidden="true"
                         />
                         <div className="min-w-0">
-                          <div className="truncate text-sm font-semibold text-white">
+                          <div className="truncate text-xs font-semibold text-white">
                             {p.name}
                             {isSelf && (
-                              <span className="ml-1.5 text-[11px] font-normal text-amber-300">
+                              <span className="ml-1 text-[10px] font-normal text-amber-300">
                                 (You)
                               </span>
                             )}
                           </div>
-                          <div className="truncate text-[11px] text-slate-400">
+                          <div className="truncate text-[10px] text-slate-400">
                             {p.carName}
                           </div>
                         </div>
                       </div>
-                      <div className="shrink-0 text-right text-[11px] font-semibold">
+                      <div className="flex shrink-0 items-center gap-2.5 text-[11px] font-semibold">
+                        <span className={`font-display text-[10px] tabular-nums ${pingColor}`}>
+                          {ping > 0 ? `${ping} ms` : '—'}
+                        </span>
                         {p.isHost ? (
                           <span className="text-amber-400">Host</span>
                         ) : p.ready ? (

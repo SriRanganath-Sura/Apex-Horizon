@@ -15,6 +15,8 @@ import { TitleScreen } from './components/TitleScreen';
 import { TRACK_LIST } from './game/constants';
 import { RacingEngine } from './game/RacingEngine';
 import {
+  decodeCompactTelemetry,
+  encodeCompactTelemetry,
   isValidRoomCode,
   normalizeRoomCode,
   parseRoomCodeFromSearch,
@@ -146,7 +148,7 @@ export default function App() {
         onHudUpdate: (snap) => setHud(snap),
         onRaceFinished: handleRaceFinished,
         onLocalTelemetry: (telemetry: RemoteTelemetry) => {
-          socketRef.current?.emit('room:telemetry', telemetry);
+          socketRef.current?.emit('room:telemetry', encodeCompactTelemetry(telemetry));
         },
         onWebglError: (msg) => setWebglError(msg),
       }
@@ -265,8 +267,12 @@ export default function App() {
         engine.startMultiplayerRace(startedRoom, socket.id ?? '');
       });
 
-      socket.on('room:player_state', (telemetry: RemoteTelemetry) => {
-        engine.applyRemoteTelemetry(telemetry);
+      socket.on('room:snapshot', (batch: unknown) => {
+        if (!Array.isArray(batch)) return;
+        for (const item of batch) {
+          const decoded = decodeCompactTelemetry(item);
+          if (decoded) engine.applyRemoteTelemetry(decoded);
+        }
       });
 
       socket.on('room:player_left', ({ id }: { id: string }) => {
@@ -308,6 +314,23 @@ export default function App() {
       engineRef.current = null;
     };
   }, [handleRaceFinished]);
+
+  // Measure real RTT latency every 2.5s while inside a multiplayer room lobby
+  useEffect(() => {
+    if (!room || !mpConnected || room.phase !== 'lobby') return;
+    const measurePing = () => {
+      const sock = socketRef.current;
+      if (!sock || !sock.connected) return;
+      const start = performance.now();
+      sock.emit('room:ping', () => {
+        const rtt = Math.max(1, Math.round(performance.now() - start));
+        sock.emit('room:ping_report', rtt);
+      });
+    };
+    measurePing();
+    const id = window.setInterval(measurePing, 2500);
+    return () => window.clearInterval(id);
+  }, [room?.code, room?.phase, mpConnected]);
 
   // Global keyboard shortcuts (Enter/Space on title, Esc/P pause, C camera, M mute)
   useEffect(() => {

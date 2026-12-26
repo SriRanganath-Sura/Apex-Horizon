@@ -207,6 +207,42 @@ export const AI_OPPONENT_CONFIGS: Array<{
     personality: 'brawler',
     skill: 0.91,
   },
+  {
+    id: 'ai-park',
+    name: 'S. Park',
+    paintColor: '#059669',
+    rimColor: '#cbd5e1',
+    spoiler: 'gt-wing',
+    personality: 'apex',
+    skill: 0.97,
+  },
+  {
+    id: 'ai-rossi',
+    name: 'L. Rossi',
+    paintColor: '#a855f7',
+    rimColor: '#d9a441',
+    spoiler: 'hyper-aero',
+    personality: 'sprinter',
+    skill: 0.94,
+  },
+  {
+    id: 'ai-moreau',
+    name: 'A. Moreau',
+    paintColor: '#ec4899',
+    rimColor: '#17191f',
+    spoiler: 'ducktail',
+    personality: 'brawler',
+    skill: 0.92,
+  },
+  {
+    id: 'ai-novak',
+    name: 'D. Novak',
+    paintColor: '#14b8a6',
+    rimColor: '#cbd5e1',
+    spoiler: 'gt-wing',
+    personality: 'apex',
+    skill: 0.89,
+  },
 ];
 
 export const GRAPHICS_PRESETS: Record<GraphicsQuality, Omit<GraphicsSettings, 'masterVolume' | 'sfxVolume' | 'speedUnit'>> = {

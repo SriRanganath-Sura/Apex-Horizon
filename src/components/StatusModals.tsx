@@ -158,19 +158,25 @@ export function ResultsModal({
           </div>
         </div>
 
-        {/* Standings */}
-        <div className="mt-4 divide-y divide-white/5 border-t border-b border-white/10 py-1 text-xs tabular-nums">
+        {/* Standings (supports up to 8 finishers cleanly) */}
+        <div className="mt-4 max-h-56 divide-y divide-white/5 overflow-y-auto border-t border-b border-white/10 py-1 pr-1 text-xs tabular-nums">
           {results.standings.map((s, idx) => (
             <div
               key={s.id}
-              className={`flex items-center justify-between py-2 ${
+              className={`flex items-center justify-between py-1.5 ${
                 s.isPlayer ? 'font-bold text-amber-300' : 'text-slate-300'
               }`}
             >
-              <span>
-                {idx + 1}. {s.name}
+              <span className="flex min-w-0 items-center gap-2">
+                <span className="w-5 shrink-0 font-display text-slate-400">{idx + 1}.</span>
+                <span
+                  className="h-2.5 w-2.5 shrink-0 rounded-full border border-white/25"
+                  style={{ backgroundColor: s.color }}
+                  aria-hidden="true"
+                />
+                <span className="truncate">{s.name}</span>
               </span>
-              <span className="font-display">{formatTimeMs(s.finishTimeMs)}</span>
+              <span className="ml-2 shrink-0 font-display">{formatTimeMs(s.finishTimeMs)}</span>
             </div>
           ))}
         </div>

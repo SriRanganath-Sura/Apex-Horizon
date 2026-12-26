@@ -12,14 +12,16 @@ import {
 } from './src/server/schema.ts';
 import {
   MAX_ROOM_PLAYERS,
+  decodeCompactTelemetry,
+  encodeCompactTelemetry,
   generateRoomCode,
   normalizeRoomCode,
+  type CompactTuple,
 } from './src/game/roomUtils.ts';
 import type {
   CarConfig,
   CarVisuals,
   GhostFrame,
-  RemoteTelemetry,
   RoomPlayer,
   RoomState,
   TrackId,
@@ -171,9 +173,12 @@ async function startServer(): Promise<void> {
   const store = loadStore();
   app.use(express.json({ limit: '1mb' }));
 
-  // In-memory authoritative multiplayer rooms keyed by 6-char room code
+  // In-memory authoritative multiplayer rooms keyed by 6-char room code (up to 8 players)
   const rooms = new Map<string, RoomState>();
   const socketToRoom = new Map<string, string>();
+  // Per-room dirty compact telemetry queue flushed at a fixed 20 Hz server tick
+  const dirtyRoomTelemetry = new Map<string, Map<string, CompactTuple>>();
+  const lobbyDirtyAt = new Map<string, number>();
 
   const sanitizeVisuals = (raw: unknown): CarVisuals => {
     const v = (raw ?? {}) as Partial<CarVisuals>;
@@ -200,9 +205,12 @@ async function startServer(): Promise<void> {
     const room = rooms.get(prevCode);
     if (!room) return;
     room.players = room.players.filter((p) => p.id !== socketId);
+    dirtyRoomTelemetry.get(prevCode)?.delete(socketId);
 
     if (room.players.length === 0) {
       rooms.delete(prevCode);
+      dirtyRoomTelemetry.delete(prevCode);
+      lobbyDirtyAt.delete(prevCode);
       return;
     }
 
@@ -211,17 +219,50 @@ async function startServer(): Promise<void> {
       room.hostId = room.players[0].id;
       room.players.forEach((p, idx) => {
         p.isHost = idx === 0;
-        p.gridSlot = idx;
+        if (room.phase === 'lobby') p.gridSlot = idx;
       });
-    } else {
+    } else if (room.phase === 'lobby') {
       room.players.forEach((p, idx) => {
         p.gridSlot = idx;
       });
     }
 
+    // If a mid-race disconnect leaves only finished drivers, conclude race cleanly
+    if (room.phase === 'racing' && room.players.every((pl) => pl.finished)) {
+      room.phase = 'finished';
+    }
+
     io.to(`mp:${prevCode}`).emit('room:updated', room);
     io.to(`mp:${prevCode}`).emit('room:player_left', { id: socketId });
   };
+
+  // Fixed 20 Hz server tick: batch all dirty compact telemetry tuples per room into one WebSocket frame
+  const TICK_MS = 50;
+  const tickTimer = setInterval(() => {
+    const now = Date.now();
+    dirtyRoomTelemetry.forEach((queue, code) => {
+      if (queue.size === 0) return;
+      const room = rooms.get(code);
+      if (!room || room.phase !== 'racing') {
+        queue.clear();
+        return;
+      }
+      const batch = Array.from(queue.values());
+      queue.clear();
+      io.to(`mp:${code}`).emit('room:snapshot', batch);
+    });
+
+    // Throttled lobby ping refresh (max once per 2.5s per room)
+    lobbyDirtyAt.forEach((lastAt, code) => {
+      if (now - lastAt < 2500) return;
+      lobbyDirtyAt.delete(code);
+      const room = rooms.get(code);
+      if (room && room.phase === 'lobby') {
+        io.to(`mp:${code}`).emit('room:updated', room);
+      }
+    });
+  }, TICK_MS);
+  if (typeof tickTimer.unref === 'function') tickTimer.unref();
 
   // REST check for invite link preview / validation
   app.get('/api/rooms/:code', (req, res) => {
@@ -322,7 +363,7 @@ async function startServer(): Promise<void> {
           return;
         }
         if (room.players.length >= MAX_ROOM_PLAYERS) {
-          ack?.({ ok: false, error: 'This room is full (4/4 players).' });
+          ack?.({ ok: false, error: `This room is full (${MAX_ROOM_PLAYERS}/${MAX_ROOM_PLAYERS} players).` });
           return;
         }
         if (room.phase === 'racing') {
@@ -340,6 +381,7 @@ async function startServer(): Promise<void> {
           isHost: false,
           ready: true,
           gridSlot: room.players.length,
+          pingMs: 0,
           finished: false,
           finishTimeMs: 0,
           totalProgress: 0,
@@ -417,6 +459,7 @@ async function startServer(): Promise<void> {
       }
       room.phase = 'racing';
       room.raceStartAtMs = Date.now() + 300;
+      dirtyRoomTelemetry.set(code, new Map());
       room.players.forEach((p, idx) => {
         p.gridSlot = idx;
         p.finished = false;
@@ -433,7 +476,9 @@ async function startServer(): Promise<void> {
       const room = rooms.get(code);
       if (!room) return;
       room.phase = 'lobby';
-      room.players.forEach((p) => {
+      dirtyRoomTelemetry.delete(code);
+      room.players.forEach((p, idx) => {
+        p.gridSlot = idx;
         p.finished = false;
         p.finishTimeMs = 0;
         p.totalProgress = 0;
@@ -442,7 +487,30 @@ async function startServer(): Promise<void> {
       io.to(`mp:${code}`).emit('room:updated', room);
     });
 
-    socket.on('room:telemetry', (payload: Partial<RemoteTelemetry>) => {
+    socket.on('room:ping', (ack?: (ts: number) => void) => {
+      ack?.(Date.now());
+    });
+
+    socket.on('room:ping_report', (rttMs: unknown) => {
+      const code = socketToRoom.get(socket.id);
+      if (!code) return;
+      const room = rooms.get(code);
+      if (!room) return;
+      const p = room.players.find((x) => x.id === socket.id);
+      if (!p) return;
+      const clamped = Math.max(1, Math.min(999, Math.round(Number(rttMs) || 0)));
+      const isInitial = !p.pingMs;
+      if (isInitial || Math.abs((p.pingMs ?? 0) - clamped) >= 2) {
+        p.pingMs = clamped;
+        if (isInitial && room.phase === 'lobby') {
+          io.to(`mp:${code}`).emit('room:updated', room);
+        } else if (!lobbyDirtyAt.has(code)) {
+          lobbyDirtyAt.set(code, Date.now() - 2000);
+        }
+      }
+    });
+
+    socket.on('room:telemetry', (raw: unknown) => {
       const code = socketToRoom.get(socket.id);
       if (!code) return;
       const room = rooms.get(code);
@@ -450,45 +518,30 @@ async function startServer(): Promise<void> {
       const p = room.players.find((x) => x.id === socket.id);
       if (!p) return;
 
-      const x = Number(payload?.x);
-      const y = Number(payload?.y);
-      const z = Number(payload?.z);
-      const heading = Number(payload?.heading);
-      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z) || !Number.isFinite(heading)) {
-        return;
-      }
-
-      const telemetry: RemoteTelemetry = {
+      const decoded = decodeCompactTelemetry(raw);
+      if (!decoded) return;
+      // Enforce sender identity strictly from authenticated socket ID
+      const compact = encodeCompactTelemetry({
+        ...decoded,
         id: socket.id,
-        x,
-        y,
-        z,
-        heading,
-        speed: Number.isFinite(payload?.speed) ? Number(payload.speed) : 0,
-        steerAngle: Number.isFinite(payload?.steerAngle) ? Number(payload.steerAngle) : 0,
-        wheelSpin: Number.isFinite(payload?.wheelSpin) ? Number(payload.wheelSpin) : 0,
-        pitch: Number.isFinite(payload?.pitch) ? Number(payload.pitch) : 0,
-        roll: Number.isFinite(payload?.roll) ? Number(payload.roll) : 0,
-        isBraking: Boolean(payload?.isBraking),
-        isNitro: Boolean(payload?.isNitro),
-        isDrifting: Boolean(payload?.isDrifting),
-        lap: Math.max(1, Math.round(Number(payload?.lap) || 1)),
-        totalProgress: Number.isFinite(payload?.totalProgress) ? Number(payload.totalProgress) : 0,
-        finished: Boolean(payload?.finished),
-        finishTimeMs: Number.isFinite(payload?.finishTimeMs) ? Number(payload.finishTimeMs) : 0,
-      };
+      });
 
-      p.totalProgress = telemetry.totalProgress;
-      if (telemetry.finished && !p.finished) {
+      p.totalProgress = decoded.totalProgress;
+      if (decoded.finished && !p.finished) {
         p.finished = true;
-        p.finishTimeMs = telemetry.finishTimeMs;
+        p.finishTimeMs = decoded.finishTimeMs;
         if (room.players.every((pl) => pl.finished)) {
           room.phase = 'finished';
         }
         io.to(`mp:${code}`).emit('room:updated', room);
       }
 
-      socket.to(`mp:${code}`).emit('room:player_state', telemetry);
+      let queue = dirtyRoomTelemetry.get(code);
+      if (!queue) {
+        queue = new Map();
+        dirtyRoomTelemetry.set(code, queue);
+      }
+      queue.set(socket.id, compact);
     });
 
     socket.on('disconnect', () => {

@@ -86,8 +86,11 @@ export function RaceHUD({
             </div>
             <div className="font-display text-3xl font-extrabold leading-none tabular-nums text-white hud-text-shadow">
               {hud.position}
-              <span className="text-base font-semibold text-slate-400">
-                /{hud.totalRacers}
+              <span className="ml-0.5 text-xs font-bold text-slate-300">
+                {hud.position === 1 ? 'ST' : hud.position === 2 ? 'ND' : hud.position === 3 ? 'RD' : 'TH'}
+              </span>
+              <span className="ml-1 text-base font-semibold text-slate-400">
+                / {hud.totalRacers}
               </span>
             </div>
           </div>
