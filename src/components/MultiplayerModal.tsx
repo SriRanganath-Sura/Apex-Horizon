@@ -7,6 +7,7 @@ import {
   isValidRoomCode,
   normalizeRoomCode,
 } from '../game/roomUtils';
+import { StatusBadge } from './ConnectionBanner';
 import type { RoomState, TrackId, WeatherId } from '../types/game';
 
 interface MultiplayerModalProps {
@@ -524,6 +525,8 @@ export function MultiplayerModal({
                     );
                   }
                   const isSelf = p.id === localSocketId;
+                  const isDropped = p.status === 'disconnected' || p.status === 'left';
+                  const isReconnecting = p.status === 'reconnecting';
                   const ping = p.pingMs ?? 0;
                   const pingColor =
                     ping === 0
@@ -539,6 +542,10 @@ export function MultiplayerModal({
                       className={`flex items-center justify-between gap-2 rounded-md border px-3 py-2 ${
                         isSelf
                           ? 'border-amber-400/50 bg-amber-500/10'
+                          : isReconnecting
+                          ? 'border-amber-400/40 bg-amber-500/5 opacity-85'
+                          : isDropped
+                          ? 'border-white/8 bg-[#080d16]/50 opacity-55'
                           : 'border-white/12 bg-[#080d16]'
                       }`}
                     >
@@ -547,12 +554,18 @@ export function MultiplayerModal({
                           P{idx + 1}
                         </span>
                         <span
-                          className="h-3.5 w-3.5 shrink-0 rounded-sm border border-white/25"
+                          className={`h-3.5 w-3.5 shrink-0 rounded-sm border border-white/25 ${
+                            isDropped ? 'grayscale' : ''
+                          }`}
                           style={{ backgroundColor: p.carVisuals.paintColor }}
                           aria-hidden="true"
                         />
                         <div className="min-w-0">
-                          <div className="truncate text-xs font-semibold text-white">
+                          <div
+                            className={`truncate text-xs font-semibold ${
+                              isDropped ? 'text-slate-400 line-through' : 'text-white'
+                            }`}
+                          >
                             {p.name}
                             {isSelf && (
                               <span className="ml-1 text-[10px] font-normal text-amber-300">
@@ -560,21 +573,32 @@ export function MultiplayerModal({
                               </span>
                             )}
                           </div>
-                          <div className="truncate text-[10px] text-slate-400">
-                            {p.carName}
+                          <div className="flex items-center gap-1.5 truncate text-[10px] text-slate-400">
+                            <span className="truncate">{p.carName}</span>
+                            {p.disconnectReason && (isReconnecting || isDropped) && (
+                              <span className="shrink-0 text-amber-300/80">
+                                · {p.disconnectReason}
+                              </span>
+                            )}
                           </div>
                         </div>
                       </div>
-                      <div className="flex shrink-0 items-center gap-2.5 text-[11px] font-semibold">
-                        <span className={`font-display text-[10px] tabular-nums ${pingColor}`}>
-                          {ping > 0 ? `${ping} ms` : '—'}
-                        </span>
-                        {p.isHost ? (
-                          <span className="text-amber-400">Host</span>
-                        ) : p.ready ? (
-                          <span className="text-emerald-400">Ready</span>
+                      <div className="flex shrink-0 items-center gap-2 text-[11px] font-semibold">
+                        {p.status === 'connected' ? (
+                          <>
+                            <span className={`font-display text-[10px] tabular-nums ${pingColor}`}>
+                              {ping > 0 ? `${ping} ms` : '—'}
+                            </span>
+                            {p.isHost ? (
+                              <span className="text-amber-400">Host</span>
+                            ) : p.ready ? (
+                              <span className="text-emerald-400">Ready</span>
+                            ) : (
+                              <span className="text-slate-400">Waiting</span>
+                            )}
+                          </>
                         ) : (
-                          <span className="text-slate-400">Waiting</span>
+                          <StatusBadge status={p.status} aiControlled={p.aiControlled} />
                         )}
                       </div>
                     </div>

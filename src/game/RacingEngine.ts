@@ -36,6 +36,7 @@ import type {
   GhostFrame,
   GraphicsSettings,
   InputState,
+  PlayerConnectionStatus,
   RaceHudSnapshot,
   RaceResultsSnapshot,
   RemoteTelemetry,
@@ -110,6 +111,7 @@ export class RacingEngine {
   private multiplayerRoom: RoomState | null = null;
   private remotePlayerIds = new Set<string>();
   private remoteTargets: Map<string, { data: RemoteTelemetry; receivedAtMs: number }> = new Map();
+  private playerStatuses: Map<string, { status: PlayerConnectionStatus; aiControlled?: boolean }> = new Map();
   private telemetryEmitTimer = 0;
 
   // Ghost replay state
@@ -383,6 +385,10 @@ export class RacingEngine {
     this.multiplayerRoom = room;
     this.localPlayerId = localSocketId;
     this.remoteTargets.clear();
+    this.playerStatuses.clear();
+    for (const p of room.players) {
+      this.playerStatuses.set(p.id, { status: p.status, aiControlled: p.aiControlled });
+    }
     this.telemetryEmitTimer = 0;
 
     this.currentTrackId = room.trackId;
@@ -406,6 +412,7 @@ export class RacingEngine {
     this.localPlayerId = 'player';
     this.remotePlayerIds.clear();
     this.remoteTargets.clear();
+    this.playerStatuses.clear();
     this.telemetryEmitTimer = 0;
     this.rebuildTrackAndVehicles();
     this.applyWeather(this.currentWeatherId);
@@ -415,12 +422,74 @@ export class RacingEngine {
 
   public applyRemoteTelemetry(data: RemoteTelemetry): void {
     if (!this.multiplayerRoom || data.id === this.localPlayerId) return;
+    const st = this.playerStatuses.get(data.id);
+    if (st?.aiControlled || st?.status === 'left') return;
     this.remoteTargets.set(data.id, { data, receivedAtMs: performance.now() });
+  }
+
+  public setRemotePlayerStatus(
+    playerId: string,
+    status: PlayerConnectionStatus,
+    aiControlled?: boolean
+  ): void {
+    if (!this.multiplayerRoom || playerId === this.localPlayerId) return;
+    this.playerStatuses.set(playerId, { status, aiControlled });
+
+    const rig = this.rigs.get(playerId);
+
+    if (status === 'reconnecting') {
+      // Ghost the lagging car so it never causes unfair mid-race wrecks
+      if (rig) rig.setGhost(true);
+      this.emitHud();
+      return;
+    }
+
+    if (status === 'disconnected' && aiControlled) {
+      // Smoothly convert timed-out mid-race driver into an AI bot (marked AI/DC)
+      if (rig) rig.setGhost(false);
+      this.remotePlayerIds.delete(playerId);
+      this.remoteTargets.delete(playerId);
+      if (!this.aiProfiles.has(playerId) && this.vehicles.some((v) => v.id === playerId)) {
+        this.aiProfiles.set(playerId, {
+          skill: 0.9,
+          aggression: 0.45,
+          preferredLane: 0,
+          laneTimer: 1,
+          personality: 'apex',
+        });
+      }
+      this.emitHud();
+      return;
+    }
+
+    if (status === 'connected') {
+      // Player reclaimed their car slot — restore solid mesh and remote control
+      if (rig) rig.setGhost(false);
+      this.aiProfiles.delete(playerId);
+      if (this.vehicles.some((v) => v.id === playerId)) {
+        this.remotePlayerIds.add(playerId);
+      }
+      this.emitHud();
+      return;
+    }
+
+    if (status === 'left') {
+      const car = this.vehicles.find((v) => v.id === playerId);
+      if (car && !car.finished && this.screen === 'playing') {
+        this.removeRemotePlayer(playerId);
+      } else {
+        this.emitHud();
+      }
+      return;
+    }
+
+    this.emitHud();
   }
 
   public removeRemotePlayer(id: string): void {
     this.remoteTargets.delete(id);
     this.remotePlayerIds.delete(id);
+    this.aiProfiles.delete(id);
     const rig = this.rigs.get(id);
     if (rig) {
       this.scene.remove(rig.root);
@@ -1047,9 +1116,13 @@ export class RacingEngine {
       for (let pass = 0; pass < 2; pass++) {
         for (let i = 0; i < this.vehicles.length; i++) {
           const a = this.vehicles[i];
+          const aStatus = this.playerStatuses.get(a.id);
+          if (aStatus?.status === 'reconnecting') continue;
           const aRemote = this.remotePlayerIds.has(a.id);
           for (let j = i + 1; j < this.vehicles.length; j++) {
             const b = this.vehicles[j];
+            const bStatus = this.playerStatuses.get(b.id);
+            if (bStatus?.status === 'reconnecting') continue;
             const bRemote = this.remotePlayerIds.has(b.id);
             const hit = resolveCarCollision(a, b, aRemote, bRemote);
             if (pass === 0 && hit > 0.12 && (a.isPlayer || b.isPlayer)) {
@@ -1407,14 +1480,22 @@ export class RacingEngine {
 
     const standings = [...this.vehicles]
       .sort((a, b) => b.totalProgress - a.totalProgress)
-      .map((v) => ({
-        id: v.id,
-        name: v.name,
-        isPlayer: v.isPlayer,
-        color: v.color,
-        finishTimeMs: v.finished ? v.finishTimeMs : this.raceTimeMs + (this.compiledTrack.def.laps - v.totalProgress) * 32000,
-        totalProgress: v.totalProgress,
-      }));
+      .map((v) => {
+        const st = v.isPlayer
+          ? this.playerStatuses.get(this.localPlayerId)
+          : this.playerStatuses.get(v.id);
+        return {
+          id: v.isPlayer ? this.localPlayerId : v.id,
+          name: v.name,
+          isPlayer: v.isPlayer,
+          color: v.color,
+          finishTimeMs: v.finished ? v.finishTimeMs : this.raceTimeMs + (this.compiledTrack.def.laps - v.totalProgress) * 32000,
+          totalProgress: v.totalProgress,
+          status: st?.status,
+          aiControlled: st?.aiControlled,
+          dnf: !v.finished && (st?.status === 'left' || (st?.status === 'disconnected' && !st?.aiControlled)),
+        };
+      });
 
     const results: RaceResultsSnapshot = {
       trackId: this.currentTrackId,
@@ -1493,15 +1574,22 @@ export class RacingEngine {
       wrongWay: player.wrongWay,
       checkpointFlash: this.checkpointFlash,
       cameraMode: this.cameraMode,
-      minimapRacers: this.vehicles.map((v, idx) => ({
-        id: v.id,
-        isPlayer: v.isPlayer,
-        x: v.x,
-        z: v.z,
-        color: v.isPlayer
-          ? DISTINCT_RACER_COLORS[0]
-          : DISTINCT_RACER_COLORS[(idx % (DISTINCT_RACER_COLORS.length - 1)) + 1],
-      })),
+      minimapRacers: this.vehicles.map((v, idx) => {
+        const st = v.isPlayer
+          ? this.playerStatuses.get(this.localPlayerId)
+          : this.playerStatuses.get(v.id);
+        return {
+          id: v.id,
+          isPlayer: v.isPlayer,
+          x: v.x,
+          z: v.z,
+          color: v.isPlayer
+            ? DISTINCT_RACER_COLORS[0]
+            : DISTINCT_RACER_COLORS[(idx % (DISTINCT_RACER_COLORS.length - 1)) + 1],
+          status: st?.status,
+          aiControlled: st?.aiControlled,
+        };
+      }),
       activeBanner: this.activeBanner,
       syncPendingCount: this.syncPendingCount,
       online: this.isOnline,

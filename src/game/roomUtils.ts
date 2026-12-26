@@ -184,3 +184,39 @@ export function parseRoomCodeFromSearch(search: string): string | null {
   const normalized = normalizeRoomCode(raw);
   return normalized.length === ROOM_CODE_LENGTH ? normalized : null;
 }
+
+/**
+ * Maps raw Socket.io disconnect reasons into clear, user-facing labels.
+ */
+export function formatDisconnectReason(raw?: string): string {
+  switch (raw) {
+    case 'transport close':
+      return 'signal lost';
+    case 'transport error':
+      return 'network error';
+    case 'ping timeout':
+      return 'connection timed out';
+    case 'client namespace disconnect':
+    case 'left room':
+      return 'left room';
+    case 'server namespace disconnect':
+      return 'disconnected by server';
+    case 'timed out':
+      return 'timed out';
+    case 'timed out — AI took over':
+      return 'timed out — AI took over';
+    case 'reconnected':
+      return 'reconnected';
+    case 'joined':
+      return 'joined';
+    default:
+      return raw && raw.trim().length > 0 ? raw.trim().slice(0, 48) : 'signal lost';
+  }
+}
+
+/**
+ * Returns true if a player connection status still occupies an active/recoverable slot.
+ */
+export function isActiveConnectionStatus(status?: string): boolean {
+  return status === 'connected' || status === 'reconnecting';
+}

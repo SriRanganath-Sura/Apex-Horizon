@@ -5,6 +5,11 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { io, type Socket } from 'socket.io-client';
+import {
+  ConnectionToastStack,
+  LocalReconnectBanner,
+  type ConnectionToast,
+} from './components/ConnectionBanner';
 import { GaragePanel } from './components/GaragePanel';
 import { LeaderboardModal } from './components/LeaderboardModal';
 import { MultiplayerModal } from './components/MultiplayerModal';
@@ -39,6 +44,7 @@ import type {
   InputState,
   LeaderboardEntry,
   PlayerProfile,
+  PlayerStatusEvent,
   RaceHudSnapshot,
   RaceResultsSnapshot,
   RemoteTelemetry,
@@ -46,6 +52,48 @@ import type {
   TrackId,
   WeatherId,
 } from './types/game';
+
+const MP_SESSION_KEY = 'apex_horizon_mp_session';
+
+interface StoredMpSession {
+  code: string;
+  playerId: string;
+  reconnectToken: string;
+}
+
+function loadStoredMpSession(): StoredMpSession | null {
+  try {
+    const raw = window.sessionStorage.getItem(MP_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredMpSession>;
+    if (
+      typeof parsed.code === 'string' &&
+      typeof parsed.playerId === 'string' &&
+      typeof parsed.reconnectToken === 'string'
+    ) {
+      return {
+        code: parsed.code,
+        playerId: parsed.playerId,
+        reconnectToken: parsed.reconnectToken,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function saveStoredMpSession(session: StoredMpSession | null): void {
+  try {
+    if (!session) {
+      window.sessionStorage.removeItem(MP_SESSION_KEY);
+    } else {
+      window.sessionStorage.setItem(MP_SESSION_KEY, JSON.stringify(session));
+    }
+  } catch {
+    // Non-fatal in private browsing contexts
+  }
+}
 
 export default function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -72,7 +120,10 @@ export default function App() {
   const [roomError, setRoomError] = useState<string | null>(null);
   const [roomBusy, setRoomBusy] = useState(false);
   const [mpConnected, setMpConnected] = useState(false);
-  const [localSocketId, setLocalSocketId] = useState<string | null>(null);
+  const [localConnStatus, setLocalConnStatus] = useState<'connected' | 'reconnecting' | 'offline'>('connected');
+  const [reconnectAttempt, setReconnectAttempt] = useState(0);
+  const [localPlayerId, setLocalPlayerId] = useState<string | null>(null);
+  const [connectionToasts, setConnectionToasts] = useState<ConnectionToast[]>([]);
 
   // Refs to keep callbacks fresh inside the mounted once-only Three.js engine
   const profileRef = useRef(profile);
@@ -81,7 +132,10 @@ export default function App() {
   screenRef.current = screen;
   const roomRef = useRef<RoomState | null>(null);
   roomRef.current = room;
+  const localPlayerIdRef = useRef<string | null>(null);
+  localPlayerIdRef.current = localPlayerId;
   const pendingInviteRef = useRef<string | null>(null);
+  const toastTimersRef = useRef<number[]>([]);
 
   const activeCar = getActiveCar(profile);
 
@@ -168,56 +222,159 @@ export default function App() {
       document.body.dataset.state = 'title';
     }
 
-    // Connect Socket.io for live multiplayer rooms and leaderboard feed
+    const pushConnectionToast = (ev: PlayerStatusEvent) => {
+      // Avoid noisy toast for our own initial join
+      if (ev.playerId === localPlayerIdRef.current && ev.reason === 'joined') return;
+      let message = `${ev.name} updated`;
+      if (ev.status === 'reconnecting') {
+        message = `${ev.name} disconnected (${ev.reason || 'signal lost'}) — holding slot…`;
+      } else if (ev.status === 'disconnected') {
+        message = ev.aiControlled
+          ? `${ev.name} timed out — AI took over`
+          : `${ev.name} disconnected (${ev.reason || 'timed out'})`;
+      } else if (ev.status === 'left') {
+        message = `${ev.name} left the room`;
+      } else if (ev.status === 'connected') {
+        message = ev.reason === 'reconnected' ? `${ev.name} reconnected` : `${ev.name} joined the grid`;
+      }
+      const id = `${ev.playerId}-${ev.timestamp}-${Math.random().toString(36).slice(2, 6)}`;
+      setConnectionToasts((prev) => [...prev.slice(-2), { id, playerName: ev.name, status: ev.status, message, timestamp: ev.timestamp }]);
+      const timer = window.setTimeout(() => {
+        setConnectionToasts((prev) => prev.filter((t) => t.id !== id));
+      }, 4500);
+      toastTimersRef.current.push(timer);
+    };
+
+    // Connect Socket.io with automatic exponential backoff reconnection
     try {
       const socket = io({
         path: '/socket.io',
-        reconnectionAttempts: 10,
-        timeout: 5000,
+        reconnection: true,
+        reconnectionAttempts: Infinity,
+        reconnectionDelay: 600,
+        reconnectionDelayMax: 5000,
+        randomizationFactor: 0.4,
+        timeout: 8000,
       });
       socketRef.current = socket;
 
+      const attemptAutoJoinInvite = () => {
+        const autoJoinCode = pendingInviteRef.current;
+        if (!autoJoinCode) return;
+        pendingInviteRef.current = null;
+        setRoomBusy(true);
+        setRoomError(null);
+        const curProfile = profileRef.current;
+        const car = getActiveCar(curProfile);
+        socket.emit(
+          'room:join',
+          {
+            code: autoJoinCode,
+            name: curProfile.name,
+            carName: car.name,
+            carVisuals: car.visuals,
+          },
+          (res: { ok: boolean; room?: RoomState; playerId?: string; reconnectToken?: string; error?: string }) => {
+            setRoomBusy(false);
+            if (res?.ok && res.room) {
+              const pid = res.playerId ?? socket.id ?? null;
+              setLocalPlayerId(pid);
+              localPlayerIdRef.current = pid;
+              if (pid && res.reconnectToken) {
+                saveStoredMpSession({
+                  code: res.room.code,
+                  playerId: pid,
+                  reconnectToken: res.reconnectToken,
+                });
+              }
+              setRoom(res.room);
+              setTrackId(res.room.trackId);
+              setWeatherId(res.room.weatherId);
+              engine.setTrack(res.room.trackId, false);
+              engine.setWeather(res.room.weatherId);
+              setScreen('multiplayer');
+              engine.setScreen('multiplayer');
+            } else {
+              setRoomError(res?.error || 'Could not join that room.');
+              setScreen('multiplayer');
+              engine.setScreen('multiplayer');
+            }
+          }
+        );
+      };
+
       socket.on('connect', () => {
         setMpConnected(true);
-        setLocalSocketId(socket.id ?? null);
+        setLocalConnStatus('connected');
+        setReconnectAttempt(0);
 
-        const autoJoinCode = pendingInviteRef.current;
-        if (autoJoinCode) {
-          pendingInviteRef.current = null;
-          setRoomBusy(true);
-          setRoomError(null);
-          const curProfile = profileRef.current;
-          const car = getActiveCar(curProfile);
+        // Priority 1: resume an existing room slot using stored session token
+        const stored = loadStoredMpSession();
+        if (stored && (!pendingInviteRef.current || pendingInviteRef.current === stored.code)) {
           socket.emit(
-            'room:join',
-            {
-              code: autoJoinCode,
-              name: curProfile.name,
-              carName: car.name,
-              carVisuals: car.visuals,
-            },
-            (res: { ok: boolean; room?: RoomState; error?: string }) => {
-              setRoomBusy(false);
+            'room:resume',
+            stored,
+            (res: { ok: boolean; room?: RoomState; playerId?: string; error?: string }) => {
               if (res?.ok && res.room) {
+                pendingInviteRef.current = null;
+                const pid = res.playerId ?? stored.playerId;
+                setLocalPlayerId(pid);
+                localPlayerIdRef.current = pid;
                 setRoom(res.room);
-                setTrackId(res.room.trackId);
-                setWeatherId(res.room.weatherId);
-                engine.setTrack(res.room.trackId, false);
-                engine.setWeather(res.room.weatherId);
-                setScreen('multiplayer');
-                engine.setScreen('multiplayer');
+                setRoomError(null);
+                if (res.room.phase === 'lobby' && screenRef.current !== 'playing') {
+                  setTrackId(res.room.trackId);
+                  setWeatherId(res.room.weatherId);
+                  engine.setTrack(res.room.trackId, false);
+                  engine.setWeather(res.room.weatherId);
+                  setScreen('multiplayer');
+                  engine.setScreen('multiplayer');
+                }
+                // Sync all remote player statuses into the live engine
+                for (const p of res.room.players) {
+                  engine.setRemotePlayerStatus(p.id, p.status, p.aiControlled);
+                }
               } else {
-                setRoomError(res?.error || 'Could not join that room.');
-                setScreen('multiplayer');
-                engine.setScreen('multiplayer');
+                saveStoredMpSession(null);
+                if (roomRef.current) {
+                  setRoomError(res?.error || 'Your previous session expired.');
+                }
+                attemptAutoJoinInvite();
               }
             }
           );
+          return;
+        }
+
+        // Priority 2: auto-join invite link
+        attemptAutoJoinInvite();
+      });
+
+      socket.on('disconnect', (reason: string) => {
+        setMpConnected(false);
+        // Never freeze the race canvas on disconnect — show non-blocking reconnect banner
+        if (reason !== 'io client disconnect') {
+          setLocalConnStatus('reconnecting');
         }
       });
 
-      socket.on('disconnect', () => {
-        setMpConnected(false);
+      socket.io.on('reconnect_attempt', (attempt: number) => {
+        setLocalConnStatus('reconnecting');
+        setReconnectAttempt(attempt);
+      });
+
+      socket.io.on('reconnect_error', () => {
+        setLocalConnStatus('reconnecting');
+      });
+
+      socket.io.on('reconnect_failed', () => {
+        setLocalConnStatus('offline');
+      });
+
+      socket.on('player:status', (ev: PlayerStatusEvent) => {
+        if (!ev || !ev.playerId) return;
+        pushConnectionToast(ev);
+        engine.setRemotePlayerStatus(ev.playerId, ev.status, ev.aiControlled);
       });
 
       socket.on('room:updated', (nextRoom: RoomState) => {
@@ -232,28 +389,49 @@ export default function App() {
             setScreen('multiplayer');
             engine.setScreen('multiplayer');
           }
-        } else if (screenRef.current === 'gameover') {
-          // Refresh live standings as other players finish
-          setResults((prev) => {
-            if (!prev || prev.roomCode !== nextRoom.code) return prev;
-            const myId = socket.id;
-            const updatedStandings = [...nextRoom.players]
-              .sort((a, b) => {
-                if (a.finished && b.finished) return a.finishTimeMs - b.finishTimeMs;
-                if (a.finished) return -1;
-                if (b.finished) return 1;
-                return b.totalProgress - a.totalProgress;
-              })
-              .map((p) => ({
-                id: p.id,
-                name: p.name,
-                isPlayer: p.id === myId,
-                color: p.carVisuals.paintColor,
-                finishTimeMs: p.finished ? p.finishTimeMs : prev.totalTimeMs,
-                totalProgress: p.totalProgress,
-              }));
-            return { ...prev, standings: updatedStandings };
-          });
+        } else {
+          // Keep live remote statuses synchronized even if a single status event was missed
+          for (const p of nextRoom.players) {
+            if (p.id !== localPlayerIdRef.current) {
+              engine.setRemotePlayerStatus(p.id, p.status, p.aiControlled);
+            }
+          }
+          if (screenRef.current === 'gameover') {
+            // Preserve recorded finish times and update disconnect/DNF badges live
+            setResults((prev) => {
+              if (!prev || prev.roomCode !== nextRoom.code) return prev;
+              const myId = localPlayerIdRef.current;
+              const prevById = new Map(prev.standings.map((s) => [s.id, s]));
+              const updatedStandings = [...nextRoom.players]
+                .sort((a, b) => {
+                  if (a.finished && b.finished) return a.finishTimeMs - b.finishTimeMs;
+                  if (a.finished) return -1;
+                  if (b.finished) return 1;
+                  return b.totalProgress - a.totalProgress;
+                })
+                .map((p) => {
+                  const prevRow = prevById.get(p.id);
+                  const finishTimeMs = p.finished
+                    ? p.finishTimeMs
+                    : prevRow?.finishTimeMs ?? prev.totalTimeMs;
+                  const dnf =
+                    !p.finished &&
+                    (p.status === 'left' || (p.status === 'disconnected' && !p.aiControlled));
+                  return {
+                    id: p.id,
+                    name: p.name,
+                    isPlayer: p.id === myId,
+                    color: p.carVisuals.paintColor,
+                    finishTimeMs,
+                    totalProgress: p.totalProgress,
+                    status: p.status,
+                    aiControlled: p.aiControlled,
+                    dnf,
+                  };
+                });
+              return { ...prev, standings: updatedStandings };
+            });
+          }
         }
       });
 
@@ -264,7 +442,7 @@ export default function App() {
         setTrackId(startedRoom.trackId);
         setWeatherId(startedRoom.weatherId);
         setScreen('playing');
-        engine.startMultiplayerRace(startedRoom, socket.id ?? '');
+        engine.startMultiplayerRace(startedRoom, localPlayerIdRef.current || socket.id || '');
       });
 
       socket.on('room:snapshot', (batch: unknown) => {
@@ -308,6 +486,8 @@ export default function App() {
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
+      toastTimersRef.current.forEach((id) => window.clearTimeout(id));
+      toastTimersRef.current = [];
       socketRef.current?.disconnect();
       socketRef.current = null;
       engine.dispose();
@@ -471,9 +651,19 @@ export default function App() {
           weatherId: options.weatherId,
           includeBots: options.includeBots,
         },
-        (res: { ok: boolean; room?: RoomState; error?: string }) => {
+        (res: { ok: boolean; room?: RoomState; playerId?: string; reconnectToken?: string; error?: string }) => {
           setRoomBusy(false);
           if (res?.ok && res.room) {
+            const pid = res.playerId ?? socket.id ?? null;
+            setLocalPlayerId(pid);
+            localPlayerIdRef.current = pid;
+            if (pid && res.reconnectToken) {
+              saveStoredMpSession({
+                code: res.room.code,
+                playerId: pid,
+                reconnectToken: res.reconnectToken,
+              });
+            }
             setRoom(res.room);
             setTrackId(res.room.trackId);
             setWeatherId(res.room.weatherId);
@@ -513,9 +703,19 @@ export default function App() {
           carName: car.name,
           carVisuals: car.visuals,
         },
-        (res: { ok: boolean; room?: RoomState; error?: string }) => {
+        (res: { ok: boolean; room?: RoomState; playerId?: string; reconnectToken?: string; error?: string }) => {
           setRoomBusy(false);
           if (res?.ok && res.room) {
+            const pid = res.playerId ?? socket.id ?? null;
+            setLocalPlayerId(pid);
+            localPlayerIdRef.current = pid;
+            if (pid && res.reconnectToken) {
+              saveStoredMpSession({
+                code: res.room.code,
+                playerId: pid,
+                reconnectToken: res.reconnectToken,
+              });
+            }
             setRoom(res.room);
             setTrackId(res.room.trackId);
             setWeatherId(res.room.weatherId);
@@ -532,8 +732,11 @@ export default function App() {
   );
 
   const handleLeaveRoom = useCallback(() => {
+    saveStoredMpSession(null);
     socketRef.current?.emit('room:leave');
     setRoom(null);
+    setLocalPlayerId(null);
+    localPlayerIdRef.current = null;
     setRoomError(null);
     setResults(null);
     setUrlRoomCode(null);
@@ -541,6 +744,16 @@ export default function App() {
     setScreen('title');
     engineRef.current?.setScreen('title');
   }, [setUrlRoomCode]);
+
+  const handleManualReconnect = useCallback(() => {
+    const socket = socketRef.current;
+    if (!socket) return;
+    setLocalConnStatus('reconnecting');
+    setReconnectAttempt((a) => a + 1);
+    if (!socket.connected) {
+      socket.connect();
+    }
+  }, []);
 
   const handleUpdateRoomSettings = useCallback(
     (patch: { trackId?: TrackId; weatherId?: WeatherId; includeBots?: boolean }) => {
@@ -643,12 +856,22 @@ export default function App() {
         />
       )}
 
+      <LocalReconnectBanner
+        status={localConnStatus}
+        attempt={reconnectAttempt}
+        roomCode={room?.code}
+        onReconnect={handleManualReconnect}
+      />
+      <ConnectionToastStack toasts={connectionToasts} inRace={screen === 'playing'} />
+
       {screen === 'playing' && hud && engineRef.current && (
         <RaceHUD
           hud={hud}
           track={engineRef.current.getCompiledTrack()}
           speedUnit={settings.speedUnit}
           muted={muted}
+          roomPlayers={room?.players}
+          localPlayerId={localPlayerId}
           onCycleCamera={() => engineRef.current?.cycleCamera()}
           onToggleMute={handleToggleMute}
           onPause={() => navigate('paused')}
@@ -682,7 +905,7 @@ export default function App() {
       {screen === 'multiplayer' && (
         <MultiplayerModal
           room={room}
-          localSocketId={localSocketId}
+          localSocketId={localPlayerId}
           connected={mpConnected}
           busy={roomBusy}
           error={roomError}

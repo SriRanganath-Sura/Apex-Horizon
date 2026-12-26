@@ -1,13 +1,16 @@
 import { useMemo } from 'react';
 import { formatTimeMs } from '../game/tuning';
+import { StatusBadge } from './ConnectionBanner';
 import type { CompiledTrack } from '../game/math';
-import type { InputState, RaceHudSnapshot } from '../types/game';
+import type { InputState, RaceHudSnapshot, RoomPlayer } from '../types/game';
 
 interface RaceHUDProps {
   hud: RaceHudSnapshot;
   track: CompiledTrack;
   speedUnit: 'kmh' | 'mph';
   muted: boolean;
+  roomPlayers?: RoomPlayer[];
+  localPlayerId?: string | null;
   onCycleCamera: () => void;
   onToggleMute: () => void;
   onPause: () => void;
@@ -20,6 +23,8 @@ export function RaceHUD({
   track,
   speedUnit,
   muted,
+  roomPlayers,
+  localPlayerId,
   onCycleCamera,
   onToggleMute,
   onPause,
@@ -143,28 +148,98 @@ export function RaceHUD({
           )}
         </div>
 
-        {/* Top-right compact square SVG utility buttons */}
-        <div className="pointer-events-auto flex items-center gap-2">
-          <HudIconButton label={`Camera: ${hud.cameraMode} [C]`} onClick={onCycleCamera}>
-            <path d="M4 8h3l2-2h6l2 2h3v10H4V8z" stroke="currentColor" strokeWidth="1.8" fill="none" />
-            <circle cx="12" cy="13" r="3" stroke="currentColor" strokeWidth="1.8" fill="none" />
-          </HudIconButton>
-          <HudIconButton label={muted ? 'Unmute [M]' : 'Mute [M]'} onClick={onToggleMute}>
-            <path d="M11 5L6 9H3v6h3l5 4V5z" stroke="currentColor" strokeWidth="1.8" fill="none" />
-            {muted ? (
-              <path d="M16 9l5 6m0-6l-5 6" stroke="#ef4444" strokeWidth="2" />
-            ) : (
-              <path d="M16 8.5a5 5 0 010 7" stroke="currentColor" strokeWidth="1.8" fill="none" />
-            )}
-          </HudIconButton>
-          <HudIconButton label="Restart [R]" onClick={onRestart}>
-            <path d="M4 12a8 8 0 102.3-5.6L4 8.5" stroke="currentColor" strokeWidth="1.8" fill="none" />
-            <path d="M4 4v4.5h4.5" stroke="currentColor" strokeWidth="1.8" fill="none" />
-          </HudIconButton>
-          <HudIconButton label="Pause [Esc]" onClick={onPause}>
-            <rect x="6" y="5" width="4" height="14" fill="currentColor" />
-            <rect x="14" y="5" width="4" height="14" fill="currentColor" />
-          </HudIconButton>
+        {/* Top-right compact square SVG utility buttons + live MP standings */}
+        <div className="flex flex-col items-end gap-2">
+          <div className="pointer-events-auto flex items-center gap-2">
+            <HudIconButton label={`Camera: ${hud.cameraMode} [C]`} onClick={onCycleCamera}>
+              <path d="M4 8h3l2-2h6l2 2h3v10H4V8z" stroke="currentColor" strokeWidth="1.8" fill="none" />
+              <circle cx="12" cy="13" r="3" stroke="currentColor" strokeWidth="1.8" fill="none" />
+            </HudIconButton>
+            <HudIconButton label={muted ? 'Unmute [M]' : 'Mute [M]'} onClick={onToggleMute}>
+              <path d="M11 5L6 9H3v6h3l5 4V5z" stroke="currentColor" strokeWidth="1.8" fill="none" />
+              {muted ? (
+                <path d="M16 9l5 6m0-6l-5 6" stroke="#ef4444" strokeWidth="2" />
+              ) : (
+                <path d="M16 8.5a5 5 0 010 7" stroke="currentColor" strokeWidth="1.8" fill="none" />
+              )}
+            </HudIconButton>
+            <HudIconButton label="Restart [R]" onClick={onRestart}>
+              <path d="M4 12a8 8 0 102.3-5.6L4 8.5" stroke="currentColor" strokeWidth="1.8" fill="none" />
+              <path d="M4 4v4.5h4.5" stroke="currentColor" strokeWidth="1.8" fill="none" />
+            </HudIconButton>
+            <HudIconButton label="Pause [Esc]" onClick={onPause}>
+              <rect x="6" y="5" width="4" height="14" fill="currentColor" />
+              <rect x="14" y="5" width="4" height="14" fill="currentColor" />
+            </HudIconButton>
+          </div>
+
+          {hud.roomCode && roomPlayers && roomPlayers.length > 0 && (
+            <div
+              className="hidden w-52 rounded-md border border-white/12 bg-[#090d14]/78 px-2.5 py-2 md:block"
+              aria-label="Live multiplayer standings"
+              data-testid="live-mp-leaderboard"
+            >
+              <div className="mb-1 flex items-center justify-between text-[9px] font-semibold tracking-widest text-slate-400">
+                <span>DRIVERS</span>
+                <span className="tabular-nums">{roomPlayers.length}</span>
+              </div>
+              <div className="space-y-1 text-[11px]">
+                {[...roomPlayers]
+                  .sort((a, b) => {
+                    if (a.finished && b.finished) return a.finishTimeMs - b.finishTimeMs;
+                    if (a.finished) return -1;
+                    if (b.finished) return 1;
+                    return b.totalProgress - a.totalProgress;
+                  })
+                  .map((p, i) => {
+                    const isSelf = p.id === localPlayerId;
+                    const isDropped = p.status === 'disconnected' || p.status === 'left';
+                    const isReconnecting = p.status === 'reconnecting';
+                    return (
+                      <div
+                        key={p.id}
+                        className={`flex items-center justify-between gap-1.5 ${
+                          isSelf
+                            ? 'font-bold text-amber-300'
+                            : isDropped
+                            ? 'text-slate-500 opacity-65'
+                            : isReconnecting
+                            ? 'text-amber-200/85'
+                            : 'text-slate-200'
+                        }`}
+                      >
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <span className="w-3 shrink-0 font-display text-[10px] text-slate-400 tabular-nums">
+                            {i + 1}
+                          </span>
+                          <span
+                            className={`h-2 w-2 shrink-0 rounded-full ${isDropped ? 'grayscale' : ''}`}
+                            style={{ backgroundColor: p.carVisuals.paintColor }}
+                            aria-hidden="true"
+                          />
+                          <span className={`truncate ${p.status === 'left' || (p.status === 'disconnected' && !p.aiControlled) ? 'line-through' : ''}`}>
+                            {p.name}
+                          </span>
+                        </div>
+                        {p.status !== 'connected' || p.aiControlled ? (
+                          <StatusBadge
+                            status={p.status}
+                            aiControlled={p.aiControlled}
+                            dnf={!p.finished && (p.status === 'left' || (p.status === 'disconnected' && !p.aiControlled))}
+                          />
+                        ) : (
+                          <span
+                            className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400"
+                            title="Connected"
+                            aria-label="Connected"
+                          />
+                        )}
+                      </div>
+                    );
+                  })}
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
@@ -217,16 +292,31 @@ export function RaceHUD({
             <circle cx={minimapData.startPt[0]} cy={minimapData.startPt[1]} r="3.5" fill="#f59e0b" />
             {hud.minimapRacers.map((r) => {
               const [rx, ry] = minimapData.toSvg(r.x, r.z);
+              const isReconnecting = r.status === 'reconnecting';
+              const isDisconnected = r.status === 'disconnected' || r.status === 'left';
+              const isAiDc = Boolean(r.aiControlled);
               return (
-                <circle
-                  key={r.id}
-                  cx={rx}
-                  cy={ry}
-                  r={r.isPlayer ? 5 : 3.5}
-                  fill={r.isPlayer ? '#f59e0b' : r.color}
-                  stroke={r.isPlayer ? '#ffffff' : '#090d14'}
-                  strokeWidth={r.isPlayer ? 1.8 : 1}
-                />
+                <g key={r.id} opacity={isReconnecting ? 0.55 : isDisconnected && !isAiDc ? 0.35 : 1}>
+                  {isReconnecting && (
+                    <circle
+                      cx={rx}
+                      cy={ry}
+                      r={6}
+                      fill="none"
+                      stroke="#f59e0b"
+                      strokeWidth={1.2}
+                      strokeDasharray="2 2"
+                    />
+                  )}
+                  <circle
+                    cx={rx}
+                    cy={ry}
+                    r={r.isPlayer ? 5 : 3.5}
+                    fill={r.isPlayer ? '#f59e0b' : isDisconnected && !isAiDc ? '#64748b' : r.color}
+                    stroke={r.isPlayer ? '#ffffff' : isAiDc ? '#f59e0b' : '#090d14'}
+                    strokeWidth={r.isPlayer ? 1.8 : isAiDc ? 1.5 : 1}
+                  />
+                </g>
               );
             })}
           </svg>

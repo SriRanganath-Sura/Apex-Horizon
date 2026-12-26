@@ -1,4 +1,4 @@
-const CACHE_NAME = 'apex-horizon-v1';
+const CACHE_NAME = 'apex-horizon-v2';
 const CORE_ASSETS = ['/', '/index.html', '/manifest.json'];
 
 self.addEventListener('install', (event) => {
@@ -31,12 +31,36 @@ self.addEventListener('fetch', (event) => {
   if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/socket.io')) {
     return;
   }
+
+  // Always network-first for HTML navigations so deploys never serve stale script hashes
+  const isNavigation = req.mode === 'navigate' || url.pathname === '/' || url.pathname.endsWith('.html');
+  if (isNavigation) {
+    event.respondWith(
+      fetch(req)
+        .then((res) => {
+          if (res.ok && url.origin === self.location.origin) {
+            const clone = res.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
+          }
+          return res;
+        })
+        .catch(() => caches.match(req).then((cached) => cached || caches.match('/index.html')))
+    );
+    return;
+  }
+
   event.respondWith(
     caches.match(req).then((cached) => {
       if (cached) return cached;
       return fetch(req)
         .then((res) => {
-          if (res.ok && url.origin === self.location.origin) {
+          const contentType = res.headers.get('content-type') || '';
+          // Never cache HTML fallbacks under JS/CSS asset URLs
+          if (
+            res.ok &&
+            url.origin === self.location.origin &&
+            !(url.pathname.startsWith('/assets/') && contentType.includes('text/html'))
+          ) {
             const clone = res.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
           }

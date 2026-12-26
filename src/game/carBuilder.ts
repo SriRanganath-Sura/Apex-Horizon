@@ -517,6 +517,7 @@ export function buildSupercar(
     }
   };
 
+  const originalMeshState = new Map<THREE.Mesh, { material: THREE.Material; castShadow: boolean }>();
   const setGhost = (enabled: boolean) => {
     const ghostMatCache = new Map<THREE.Material, THREE.Material>();
     root.traverse((child) => {
@@ -527,7 +528,13 @@ export function buildSupercar(
           return;
         }
         if (enabled) {
-          const base = mesh.material as THREE.Material;
+          if (!originalMeshState.has(mesh)) {
+            originalMeshState.set(mesh, {
+              material: mesh.material as THREE.Material,
+              castShadow: mesh.castShadow,
+            });
+          }
+          const base = originalMeshState.get(mesh)!.material;
           let cloned = ghostMatCache.get(base);
           if (!cloned) {
             cloned = base.clone();
@@ -537,12 +544,18 @@ export function buildSupercar(
               depthWrite: boolean;
             };
             m.transparent = true;
-            m.opacity = 0.32;
+            m.opacity = 0.36;
             m.depthWrite = false;
             ghostMatCache.set(base, cloned);
           }
           mesh.material = cloned;
           mesh.castShadow = false;
+        } else {
+          const orig = originalMeshState.get(mesh);
+          if (orig) {
+            mesh.material = orig.material;
+            mesh.castShadow = orig.castShadow;
+          }
         }
       }
     });

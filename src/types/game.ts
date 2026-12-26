@@ -270,6 +270,8 @@ export interface RaceHudSnapshot {
     x: number;
     z: number;
     color: string;
+    status?: PlayerConnectionStatus;
+    aiControlled?: boolean;
   }>;
   activeBanner: string;
   syncPendingCount: number;
@@ -297,13 +299,31 @@ export interface RaceResultsSnapshot {
     color: string;
     finishTimeMs: number;
     totalProgress: number;
+    status?: PlayerConnectionStatus;
+    aiControlled?: boolean;
+    dnf?: boolean;
   }>;
+}
+
+export type PlayerConnectionStatus =
+  | 'connected'
+  | 'reconnecting'
+  | 'disconnected'
+  | 'left';
+
+export interface PlayerStatusEvent {
+  playerId: string;
+  name: string;
+  status: PlayerConnectionStatus;
+  reason?: string;
+  timestamp: number;
+  aiControlled?: boolean;
 }
 
 export type RoomPhase = 'lobby' | 'racing' | 'finished';
 
 export interface RoomPlayer {
-  id: string; // socket ID or player session ID
+  id: string; // stable session playerId (survives reconnects/refreshes)
   name: string;
   carVisuals: CarVisuals;
   carName: string;
@@ -311,6 +331,10 @@ export interface RoomPlayer {
   ready: boolean;
   gridSlot: number;
   pingMs?: number;
+  status: PlayerConnectionStatus;
+  disconnectReason?: string;
+  disconnectedAtMs?: number;
+  aiControlled?: boolean;
   finished: boolean;
   finishTimeMs: number;
   totalProgress: number;

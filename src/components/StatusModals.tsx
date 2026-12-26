@@ -1,3 +1,4 @@
+import { StatusBadge } from './ConnectionBanner';
 import { formatTimeMs } from '../game/tuning';
 import type { RaceResultsSnapshot } from '../types/game';
 
@@ -160,25 +161,53 @@ export function ResultsModal({
 
         {/* Standings (supports up to 8 finishers cleanly) */}
         <div className="mt-4 max-h-56 divide-y divide-white/5 overflow-y-auto border-t border-b border-white/10 py-1 pr-1 text-xs tabular-nums">
-          {results.standings.map((s, idx) => (
-            <div
-              key={s.id}
-              className={`flex items-center justify-between py-1.5 ${
-                s.isPlayer ? 'font-bold text-amber-300' : 'text-slate-300'
-              }`}
-            >
-              <span className="flex min-w-0 items-center gap-2">
-                <span className="w-5 shrink-0 font-display text-slate-400">{idx + 1}.</span>
-                <span
-                  className="h-2.5 w-2.5 shrink-0 rounded-full border border-white/25"
-                  style={{ backgroundColor: s.color }}
-                  aria-hidden="true"
-                />
-                <span className="truncate">{s.name}</span>
-              </span>
-              <span className="ml-2 shrink-0 font-display">{formatTimeMs(s.finishTimeMs)}</span>
-            </div>
-          ))}
+          {results.standings.map((s, idx) => {
+            const isDropped = s.status === 'disconnected' || s.status === 'left';
+            const showBadge =
+              Boolean(s.dnf) ||
+              Boolean(s.aiControlled) ||
+              s.status === 'reconnecting' ||
+              s.status === 'disconnected' ||
+              s.status === 'left';
+            return (
+              <div
+                key={s.id}
+                className={`flex items-center justify-between gap-2 py-1.5 ${
+                  s.isPlayer
+                    ? 'font-bold text-amber-300'
+                    : s.dnf || s.status === 'left'
+                    ? 'text-slate-500 opacity-70'
+                    : isDropped
+                    ? 'text-slate-400 opacity-85'
+                    : 'text-slate-300'
+                }`}
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <span className="w-5 shrink-0 font-display text-slate-400">{idx + 1}.</span>
+                  <span
+                    className={`h-2.5 w-2.5 shrink-0 rounded-full border border-white/25 ${
+                      s.dnf || s.status === 'left' ? 'grayscale' : ''
+                    }`}
+                    style={{ backgroundColor: s.color }}
+                    aria-hidden="true"
+                  />
+                  <span className={`truncate ${s.dnf || s.status === 'left' ? 'line-through' : ''}`}>
+                    {s.name}
+                  </span>
+                  {showBadge && (
+                    <StatusBadge
+                      status={s.status}
+                      aiControlled={s.aiControlled}
+                      dnf={s.dnf}
+                    />
+                  )}
+                </span>
+                <span className="ml-2 shrink-0 font-display">
+                  {s.dnf ? 'DNF' : formatTimeMs(s.finishTimeMs)}
+                </span>
+              </div>
+            );
+          })}
         </div>
 
         {/* Actions */}

@@ -6,7 +6,9 @@ import {
   buildInviteUrl,
   decodeCompactTelemetry,
   encodeCompactTelemetry,
+  formatDisconnectReason,
   generateRoomCode,
+  isActiveConnectionStatus,
   isValidRoomCode,
   normalizeRoomCode,
   parseRoomCodeFromSearch,
@@ -111,3 +113,18 @@ test('all 8 staggered starting grid slots spawn without overlap on every track',
     }
   }
 });
+
+test('formatDisconnectReason and isActiveConnectionStatus map states accurately', () => {
+  assert.equal(formatDisconnectReason('transport close'), 'signal lost');
+  assert.equal(formatDisconnectReason('ping timeout'), 'connection timed out');
+  assert.equal(formatDisconnectReason('client namespace disconnect'), 'left room');
+  assert.equal(formatDisconnectReason('reconnected'), 'reconnected');
+  assert.equal(formatDisconnectReason(''), 'signal lost');
+
+  assert.equal(isActiveConnectionStatus('connected'), true);
+  assert.equal(isActiveConnectionStatus('reconnecting'), true);
+  assert.equal(isActiveConnectionStatus('disconnected'), false);
+  assert.equal(isActiveConnectionStatus('left'), false);
+  assert.equal(isActiveConnectionStatus(undefined), false);
+});
+
